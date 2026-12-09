@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
+import struct
+import zlib
 from pathlib import Path
 from db import connect, ensure_db, now_iso
 from auth import ensure_users
@@ -7,11 +9,37 @@ from auth import ensure_users
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
+def _fixture_bytes() -> dict[str, bytes]:
+    good_payload = b"hello-malframe-probe"
+    good_frame = b"MF01" + struct.pack(">I", len(good_payload)) + good_payload
+    bad_magic = b"XX99" + b"\x00" * 20
+    truncated = b"MF01" + struct.pack(">I", 999)
+    zlib_body = zlib.compress(b"zlib-inflate-probe")
+    nested = (
+        b"NB"
+        + struct.pack(">II", 12, len(good_frame))
+        + good_frame
+        + b"\x00" * 4
+    )
+    bomb_blob = (b"BOMB" * 16) * 8
+    bombish = zlib.compress(bomb_blob)
+    return {
+        "good_frame.bin": good_frame,
+        "bad_magic.bin": bad_magic,
+        "truncated.bin": truncated,
+        "nested_probe.bin": nested,
+        "zlib_bombish.bin": bombish,
+    }
+
+
 def ensure_fixtures() -> None:
     FIXTURES.mkdir(parents=True, exist_ok=True)
-    for name in ("good_frame.bin", "bad_magic.bin", "truncated.bin", "nested_probe.bin", "zlib_bombish.bin"):
-        if not (FIXTURES / name).is_file():
-            (FIXTURES / name).write_bytes(b"")
+    for name, blob in _fixture_bytes().items():
+        # 真实字节落盘，供页面 hex 预览与半包流式复现。
+        path = FIXTURES / name
+        if path.exists():
+            continue
+        path.write_bytes(blob)
 
 
 def seed_data() -> None:
@@ -43,17 +71,31 @@ def seed_data() -> None:
             "INSERT INTO sample_inbound(sample_tag, blob_kind, size_bytes, fixture_path, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             ["SMP-FAIL", "炸弹样", 512.0, str(FIXTURES / "zlib_bombish.bin"), "失败", "seed-bomb", "seeder", ts, ts],
         )
+        # 好头走通链：帧（MF01）→ 解压 → 归档，可开核验。
         conn.execute(
             "INSERT INTO frame_parse(frame_no, sample_tag, magic_hex, payload_len, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            ["FRM-01", "SMP-DRAFT", "4d463031", 18.0, "正式", "seed-frame", "seeder", ts, ts],
+            ["FRM-01", "SMP-DRAFT", "4d463031", 20.0, "正式", "seed-frame-ok", "seeder", ts, ts],
         )
         conn.execute(
             "INSERT INTO inflate_job(job_no, frame_no, algo, ratio, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            ["INF-01", "FRM-01", "zlib", 2.5, "试解", "seed-inflate", "seeder", ts, ts],
+            ["INF-01", "FRM-01", "zlib", 2.5, "正式", "seed-inflate-ok", "seeder", ts, ts],
         )
         conn.execute(
             "INSERT INTO archive_expand(arc_no, job_no, inner_count, depth, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            ["ARC-01", "INF-01", 1.0, 2.0, "待展", "seed-archive", "seeder", ts, ts],
+            ["ARC-01", "INF-01", 1.0, 2.0, "正式", "seed-archive-ok", "seeder", ts, ts],
+        )
+        # 坏头断链：坏魔数帧 → 坏态解压 → 坏态归档。跨步锁下永远开不到核验。
+        conn.execute(
+            "INSERT INTO frame_parse(frame_no, sample_tag, magic_hex, payload_len, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ["FRM-BAD", "SMP-BADMAG", "58583939", 20.0, "坏魔数", "seed-frame-bad-head", "seeder", ts, ts],
+        )
+        conn.execute(
+            "INSERT INTO inflate_job(job_no, frame_no, algo, ratio, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ["INF-BAD", "FRM-BAD", "zlib", 0.0, "失败", "seed-inflate-blocked", "seeder", ts, ts],
+        )
+        conn.execute(
+            "INSERT INTO archive_expand(arc_no, job_no, inner_count, depth, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ["ARC-BAD", "INF-BAD", 0.0, 0.0, "失败", "seed-archive-blocked", "seeder", ts, ts],
         )
         conn.execute(
             "INSERT INTO checksum_verify(chk_no, arc_no, algo, expect_hex, got_hex, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",

@@ -18,6 +18,11 @@
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
+      <h2>跨步锁（报告策略队列 · 禁把跨步核验对账成假绿）</h2>
+      <div id="guard-banner" class="guard-banner locked"><span class="chip guard-bad">加载中…</span></div>
+      <div id="guard-panel"></div>
+    </section>
+    <section class="card">
       <div class="card-head"><h2>在仓数据</h2><button type="button" id="btn-refresh">刷新</button></div>
       <div id="data-table"></div>
     </section>
@@ -25,13 +30,14 @@
       <h2>本工序写入</h2>
       <form id="action-form" class="grid-form" data-write-only>
         <label>报告单号<input name="rpt_no" type="text" required /></label>
-        <label>核验单号<input name="chk_no" type="text" required /></label>
+        <label>核验单号<input id="chk-input" name="chk_no" type="text" required /></label>
         <label>对抗得分<input name="score" type="number" required /></label>
         <label>裁定语<input name="verdict" type="text" required /></label>
         <label>status<input name="status" type="text" required /></label>
         <label>note<input name="note" type="text"  /></label>
         <button type="submit" data-write-only>提交写入</button>
       </form>
+      <p class="muted">核验单须中游走通且非坏头影子摘要；否则报告策略队列不得出报。</p>
     </section>
     <section class="card">
       <h2>工序汇总</h2>
@@ -50,6 +56,17 @@
     <section class="card">
       <h2>阻断队列</h2>
       <div id="triage-hint" class="muted">加载中…</div>
+    </section>
+    <section class="card">
+      <h2>半包流式复现（坏头拒因稳定性）</h2>
+      <div class="row">
+        <label style="flex:1">十六进制载荷<textarea id="probe-hex" rows="3" placeholder="坏头例：58583939…"></textarea></label>
+      </div>
+      <div class="row">
+        <button type="button" id="btn-replay">半包流式重放</button>
+        <span id="replay-indicator" class="replay-indicator muted">未复现</span>
+      </div>
+      <pre id="probe-out" class="mono"></pre>
     </section>
   </div>
   <script src="/static/js/common.js"></script>

@@ -33,6 +33,72 @@ window.MF = {
     if (["正式", "已签发", "已完成"].some((x) => s.includes(x))) return '<span class="chip ok">' + s + "</span>";
     return '<span class="chip">' + s + "</span>";
   },
+  // ---- 跨步锁：坏头徽与可核徽互斥，同一键只渲染服务端给出的单一结论 ----
+  guardCache: null,
+  guardPromise: null,
+  async loadGuard(force) {
+    if (this.guardCache && !force) return this.guardCache;
+    if (this.guardPromise && !force) return this.guardPromise;
+    this.guardPromise = this.get("/api/gate/guard").then((d) => { this.guardCache = d; return d; });
+    return this.guardPromise;
+  },
+  guardBadgeHtml(page, key) {
+    const g = this.guardCache && this.guardCache.guard;
+    const v = g && g[page] ? g[page][key] : null;
+    if (!v) return '<span class="chip muted-chip">未核</span>';
+    if (v.verdict === "blocked") {
+      return '<span class="chip guard-bad" title="' + this.esc(v.reason) + '">坏头 · ' + this.esc(v.code) + "</span>";
+    }
+    return '<span class="chip guard-ok" title="' + this.esc(v.reason) + '">可核</span>';
+  },
+  guardVerdict(page, key) {
+    const g = this.guardCache && this.guardCache.guard;
+    return g && g[page] ? g[page][key] || null : null;
+  },
+  esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  },
+  async renderGuardPanel(el, page, pageTitle) {
+    if (!el) return;
+    const data = await this.loadGuard(true);
+    const rec = data.reconcile;
+    const info = rec.pages[page] || { red: false, items: [] };
+    const led = rec.consistent && !info.red;
+    const rows = (info.items || []).map((it) =>
+      '<li><span class="chip guard-bad">坏头</span> <b>' + this.esc(it.key) + "</b> " +
+      '<code class="reason-code">' + this.esc(it.code) + "</code><br/><span class=\"muted\">" + this.esc(it.reason) + "</span></li>"
+    ).join("");
+    el.innerHTML =
+      '<div class="guard-head ' + (led ? "is-ok" : "is-bad") + '">' +
+      '<span class="chip ' + (led ? "guard-ok" : "guard-bad") + '">跨步锁 · ' + (led ? "账实一致" : "红灯") + "</span>" +
+      "<span>" + this.esc(pageTitle) + " · " + this.esc(rec.rule) + "</span></div>" +
+      '<div class="ledger-row">' + Object.entries(rec.ledgers).map(([k, v]) =>
+        "<span class=\"ledger-pill\">" + k + ": " + JSON.stringify(v) + "</span>").join("") + "</div>" +
+      (info.red ? '<ul class="guard-list">' + rows + "</ul>" : '<p class="muted">本页无坏头影子键，可推进现行灯。</p>');
+  },
+  renderReplay(outEl, indicatorEl, payload) {
+    return this.post("/api/gate/replay", payload).then((rep) => {
+      const stable = rep.stable === true;
+      if (indicatorEl) {
+        indicatorEl.innerHTML = stable
+          ? '<span class="chip guard-ok">流式复现 · 拒因稳定</span> <code class="reason-code">' + this.esc(rep.code || "") + "</code>"
+          : '<span class="chip guard-bad">流式复现失败 · 拒因不稳定</span>';
+        indicatorEl.dataset.stable = stable ? "1" : "0";
+      }
+      if (outEl) {
+        const runs = (rep.runs || []).map((r) => ({
+          mode: r.mode, seen_bytes: r.seen_bytes,
+          status: r.result.status, code: r.result.code || "", reason: r.result.reason || "",
+        }));
+        outEl.textContent = JSON.stringify({
+          overall: rep.status, stable: rep.stable, reason_codes: rep.reason_codes || [rep.code],
+          runs, full_check: rep.full_check || null,
+        }, null, 2);
+      }
+      return rep;
+    });
+  },
   async boot(title) {
     this.wireChrome();
     let me = null;

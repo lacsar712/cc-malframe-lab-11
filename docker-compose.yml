@@ -7,7 +7,7 @@ services:
     volumes:
       - malframe_sqlite:/data
       - ./frontend:/app/frontend:ro
-      - ./backend/fixtures:/app/backend/fixtures:ro
+      - ./backend/fixtures:/app/backend/fixtures
     environment:
       MALFRAME_DATA: /data
       MALFRAME_PORT: "15000"

@@ -15,6 +15,15 @@ BOMB_REPEAT_LIMIT = 48
 MAX_ARCHIVE_DEPTH = 6
 MAX_INNER_OFFSET = 1_000_000
 
+# 稳定拒因码：半包流式重放下切法不同也必须同码。
+REJECT_BAD_HEAD = "MAG_GUARD_BAD_HEAD"
+
+
+def _reject_guarded(reason: str, code: str = REJECT_BAD_HEAD) -> dict[str, Any]:
+    out = _fail(reason)
+    out["code"] = code
+    return out
+
 
 def _fail(reason: str) -> dict[str, Any]:
     return {"status": "失败", "reason": reason}
@@ -178,3 +187,91 @@ def probe_chain(data: bytes, expect: str | None = None) -> dict[str, Any]:
         if res.get("status") == "失败" and step in ("sniff", "frame"):
             break
     return {"trace": trace}
+
+
+def magic_gate(data: bytes) -> dict[str, Any]:
+    """坏头闸：非 MF01 帧头一律稳定拒因，禁止任何跨步意图。"""
+    sniff = sniff_magic(data)
+    if sniff.get("status") != "成功" or sniff.get("magic") != "MF01":
+        head = data[:8].hex() if data else ""
+        return _reject_guarded(
+            "坏头锁：魔数未通过 MF01（" + str(sniff.get("reason") or "未知或损坏魔数") + " head=" + head + "），禁止跨步开校验"
+        )
+    pf = parse_frame(data)
+    if pf.get("status") != "成功":
+        out = _reject_guarded("坏头锁：帧头未通过解析——" + str(pf.get("reason")))
+        out["code"] = pf.get("code") or REJECT_BAD_HEAD
+        return out
+    return _ok(magic="MF01", detail="坏头闸通过，允许进入中游")
+
+
+def checksum_guarded(data: bytes, expect: str | None = None) -> dict[str, Any]:
+    """守卫校验：坏头先被坏头闸挡下，绝不跨步落摘要。"""
+    gate = magic_gate(data)
+    if gate.get("status") != "成功":
+        out = _reject_guarded(gate["reason"], gate.get("code") or REJECT_BAD_HEAD)
+        out["guarded"] = True
+        return out
+    res = checksum_ok(data, expect)
+    if res.get("status") != "成功":
+        res["code"] = "MAG_GUARD_BAD_STAGE"
+        res["guarded"] = True
+    else:
+        res["guarded"] = False
+    return res
+
+
+def streaming_replay(data: bytes, expect: str | None = None) -> dict[str, Any]:
+    """半包流式重放：按 1 字节 / 半包 / 整包逐段重放坏头闸。
+
+    拒因码必须跨切法稳定复现；整包额外跑守卫校验作为对照。
+    """
+    total = len(data)
+    if not total:
+        only = _reject_guarded("空输入无法过坏头闸")
+        return {
+            "status": "失败",
+            "code": only["code"],
+            "reason": only["reason"],
+            "stable": True,
+            "runs": [{"mode": "empty", "seen_bytes": 0, "result": only}],
+        }
+    cuts = sorted({1, max(1, total // 2), total})
+    runs: list[dict[str, Any]] = []
+    codes: set[str] = set()
+    reasons: set[str] = set()
+    for cut in cuts:
+        partial = data[:cut]
+        gate = magic_gate(partial)
+        runs.append({
+            "mode": ("单字节" if cut == 1 else "半包" if cut < total else "整包"),
+            "seen_bytes": cut,
+            "result": gate,
+        })
+        if gate.get("status") != "成功":
+            codes.add(str(gate.get("code")))
+            reasons.add(str(gate.get("reason")))
+    full_gate = magic_gate(data)
+    full_check = checksum_guarded(data, expect)
+    stable = len(codes) <= 1
+    if full_gate.get("status") == "成功":
+        # 好头：三种切法在收齐前都应是同一坏头拒因，收齐后放行。
+        blocked = [r for r in runs if r["result"].get("status") != "成功"]
+        stable = len({r["result"].get("code") for r in blocked}) <= 1
+        overall = "成功"
+        reason = "流式重放收齐后坏头闸通过，守卫校验已执行"
+        code = ""
+    else:
+        overall = "失败"
+        reason = "坏头在全部切法下均被挡下"
+        code = next(iter(codes)) if codes else REJECT_BAD_HEAD
+        reasons.discard("None")
+    return {
+        "status": overall,
+        "code": code,
+        "reason": reason,
+        "stable": stable,
+        "reason_codes": sorted(codes),
+        "runs": runs,
+        "full_check": full_check,
+    }

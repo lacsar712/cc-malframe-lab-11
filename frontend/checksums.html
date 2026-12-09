@@ -18,6 +18,11 @@
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
+      <h2>跨步锁（坏魔数禁跨步开校验）</h2>
+      <div id="guard-banner" class="guard-banner locked"><span class="chip guard-bad">加载中…</span></div>
+      <div id="guard-panel"></div>
+    </section>
+    <section class="card">
       <div class="card-head"><h2>在仓数据</h2><button type="button" id="btn-refresh">刷新</button></div>
       <div id="data-table"></div>
     </section>
@@ -25,13 +30,14 @@
       <h2>本工序写入</h2>
       <form id="action-form" class="grid-form" data-write-only>
         <label>核验单号<input name="chk_no" type="text" required /></label>
-        <label>展档单号<input name="arc_no" type="text" required /></label>
+        <label>展档单号<input id="arc-input" name="arc_no" type="text" required /></label>
         <label>期望摘要<input name="expect_hex" type="text" required /></label>
         <label>实测摘要<input name="got_hex" type="text" required /></label>
         <label>status<input name="status" type="text" required /></label>
         <label>note<input name="note" type="text"  /></label>
         <button type="submit" data-write-only>提交写入</button>
       </form>
+      <p class="muted">输入展档单号后先过跨步锁；坏头只显坏头徽，拿不到可核键即禁写。</p>
     </section>
     <section class="card">
       <h2>工序汇总</h2>
@@ -48,11 +54,15 @@
     </section>
 
     <section class="card">
-      <h2>试档探测</h2>
+      <h2>试档探测（坏头闸 + 半包流式复现）</h2>
       <div class="row">
-        <label style="flex:1">十六进制载荷<textarea id="probe-hex" rows="3" placeholder="可粘贴试档hex"></textarea></label>
+        <label style="flex:1">十六进制载荷<textarea id="probe-hex" rows="3" placeholder="可粘贴试档hex，坏头例：58583939…"></textarea></label>
       </div>
-      <button type="button" id="btn-probe">运行本页探测</button>
+      <div class="row">
+        <button type="button" id="btn-probe">守卫校验</button>
+        <button type="button" id="btn-replay">半包流式重放</button>
+        <span id="replay-indicator" class="replay-indicator muted">未复现</span>
+      </div>
       <pre id="probe-out" class="mono"></pre>
     </section>
     <section class="card">

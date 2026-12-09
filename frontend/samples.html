@@ -18,6 +18,11 @@
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
+      <h2>跨步锁（坏头样本禁翻可推进现行灯）</h2>
+      <div id="guard-banner" class="guard-banner locked"><span class="chip guard-bad">加载中…</span></div>
+      <div id="guard-panel"></div>
+    </section>
+    <section class="card">
       <div class="card-head"><h2>在仓数据</h2><button type="button" id="btn-refresh">刷新</button></div>
       <div id="data-table"></div>
     </section>
@@ -50,6 +55,17 @@
     <section class="card">
       <h2>阻断队列</h2>
       <div id="triage-hint" class="muted">加载中…</div>
+    </section>
+    <section class="card">
+      <h2>半包流式复现（坏头拒因稳定性）</h2>
+      <div class="row">
+        <label style="flex:1">十六进制载荷<textarea id="probe-hex" rows="3" placeholder="坏头例：58583939…；好帧例：4d463031…"></textarea></label>
+      </div>
+      <div class="row">
+        <button type="button" id="btn-replay">半包流式重放</button>
+        <span id="replay-indicator" class="replay-indicator muted">未复现</span>
+      </div>
+      <pre id="probe-out" class="mono"></pre>
     </section>
   </div>
   <script src="/static/js/common.js"></script>

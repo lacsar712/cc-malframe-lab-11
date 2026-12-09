@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 from db import audit, connect, now_iso
+from services.chain_guard import BAD_STATUSES, guard_chk, key_lock
 from services.policy import validate_status
 
 
@@ -31,20 +32,24 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
                 data["score"] = float(data["score"])
         except (TypeError, ValueError):
             pass
-    data["created_at"] = now_iso()
-    data["updated_at"] = now_iso()
-    data["actor"] = actor or "system"
-    cols = ['rpt_no', 'chk_no', 'score', 'verdict', 'status', 'note', 'actor', 'created_at', 'updated_at']
-    values = [data.get(c) for c in cols]
-    ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO fight_report (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
-    audit("fight_report", item_id, "create", "对抗报告写入", actor)
+    rpt_no = str(data.get("rpt_no") or "")
+    # 报告策略队列锁：跨步核验/坏头影子摘要不得对账成可出报假绿。
+    with key_lock("rpt:" + rpt_no):
+        guard_chk(str(data.get("chk_no") or ""))
+        data["created_at"] = now_iso()
+        data["updated_at"] = now_iso()
+        data["actor"] = actor or "system"
+        cols = ['rpt_no', 'chk_no', 'score', 'verdict', 'status', 'note', 'actor', 'created_at', 'updated_at']
+        values = [data.get(c) for c in cols]
+        ph = ", ".join("?" for _ in cols)
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO fight_report (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
+    audit("fight_report", item_id, "create", "对抗报告写入（跨步闸通过）", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
@@ -58,12 +63,22 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
-    with connect() as conn:
-        conn.execute(
-            "UPDATE fight_report SET status=?, updated_at=? WHERE id=?",
-            (status, now_iso(), item_id),
-        )
-        conn.commit()
+    if str(status) not in BAD_STATUSES:
+        with key_lock("rpt:" + str(old.get("rpt_no"))):
+            guard_chk(str(old.get("chk_no") or ""))
+            with connect() as conn:
+                conn.execute(
+                    "UPDATE fight_report SET status=?, updated_at=? WHERE id=?",
+                    (status, now_iso(), item_id),
+                )
+                conn.commit()
+    else:
+        with connect() as conn:
+            conn.execute(
+                "UPDATE fight_report SET status=?, updated_at=? WHERE id=?",
+                (status, now_iso(), item_id),
+            )
+            conn.commit()
     audit("fight_report", item_id, "status", str(old.get("status")) + " -> " + status, actor)
     item = get_item(item_id)
     if not item:

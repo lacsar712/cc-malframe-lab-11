@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 from db import audit, connect, now_iso
+from services.chain_guard import guard_sample_promote, key_lock
 from services.policy import validate_status
 
 
@@ -31,19 +32,22 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
                 data["size_bytes"] = float(data["size_bytes"])
         except (TypeError, ValueError):
             pass
-    data["created_at"] = now_iso()
-    data["updated_at"] = now_iso()
-    data["actor"] = actor or "system"
-    cols = ['sample_tag', 'blob_kind', 'size_bytes', 'fixture_path', 'status', 'note', 'actor', 'created_at', 'updated_at']
-    values = [data.get(c) for c in cols]
-    ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO sample_inbound (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
+    sample_tag = str(data.get("sample_tag") or "")
+    # 同一标号串行：双席抢注同一键时第二席撞唯一索引失败。
+    with key_lock("smp:" + sample_tag):
+        data["created_at"] = now_iso()
+        data["updated_at"] = now_iso()
+        data["actor"] = actor or "system"
+        cols = ['sample_tag', 'blob_kind', 'size_bytes', 'fixture_path', 'status', 'note', 'actor', 'created_at', 'updated_at']
+        values = [data.get(c) for c in cols]
+        ph = ", ".join("?" for _ in cols)
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO sample_inbound (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
     audit("sample_inbound", item_id, "create", "样本入库写入", actor)
     item = get_item(item_id)
     if not item:
@@ -58,12 +62,15 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
-    with connect() as conn:
-        conn.execute(
-            "UPDATE sample_inbound SET status=?, updated_at=? WHERE id=?",
-            (status, now_iso(), item_id),
-        )
-        conn.commit()
+    # 入库工作台同锁：坏头未走完中游禁止翻可推进现行灯（落坏态不受限）。
+    with key_lock("smp:" + str(old.get("sample_tag"))):
+        guard_sample_promote(str(old.get("sample_tag") or ""), status)
+        with connect() as conn:
+            conn.execute(
+                "UPDATE sample_inbound SET status=?, updated_at=? WHERE id=?",
+                (status, now_iso(), item_id),
+            )
+            conn.commit()
     audit("sample_inbound", item_id, "status", str(old.get("status")) + " -> " + status, actor)
     item = get_item(item_id)
     if not item:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 from db import audit, connect, now_iso
+from services.chain_guard import BAD_STATUSES, guard_rpt, key_lock
 from services.policy import validate_status
 
 
@@ -31,20 +32,24 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
                 data["signer"] = float(data["signer"])
         except (TypeError, ValueError):
             pass
-    data["created_at"] = now_iso()
-    data["updated_at"] = now_iso()
-    data["actor"] = actor or "system"
-    cols = ['rel_no', 'rpt_no', 'signer', 'seal', 'status', 'note', 'actor', 'created_at', 'updated_at']
-    values = [data.get(c) for c in cols]
-    ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO release_sign (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
-    audit("release_sign", item_id, "create", "放行签发写入", actor)
+    rel_no = str(data.get("rel_no") or "")
+    # 放行签发同锁：报告及其整条中游不干净不得签发。
+    with key_lock("rel:" + rel_no):
+        guard_rpt(str(data.get("rpt_no") or ""))
+        data["created_at"] = now_iso()
+        data["updated_at"] = now_iso()
+        data["actor"] = actor or "system"
+        cols = ['rel_no', 'rpt_no', 'signer', 'seal', 'status', 'note', 'actor', 'created_at', 'updated_at']
+        values = [data.get(c) for c in cols]
+        ph = ", ".join("?" for _ in cols)
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO release_sign (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
+    audit("release_sign", item_id, "create", "放行签发写入（跨步闸通过）", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
@@ -58,12 +63,22 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
-    with connect() as conn:
-        conn.execute(
-            "UPDATE release_sign SET status=?, updated_at=? WHERE id=?",
-            (status, now_iso(), item_id),
-        )
-        conn.commit()
+    if str(status) not in BAD_STATUSES:
+        with key_lock("rel:" + str(old.get("rel_no"))):
+            guard_rpt(str(old.get("rpt_no") or ""))
+            with connect() as conn:
+                conn.execute(
+                    "UPDATE release_sign SET status=?, updated_at=? WHERE id=?",
+                    (status, now_iso(), item_id),
+                )
+                conn.commit()
+    else:
+        with connect() as conn:
+            conn.execute(
+                "UPDATE release_sign SET status=?, updated_at=? WHERE id=?",
+                (status, now_iso(), item_id),
+            )
+            conn.commit()
     audit("release_sign", item_id, "status", str(old.get("status")) + " -> " + status, actor)
     item = get_item(item_id)
     if not item:

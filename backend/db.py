@@ -8,6 +8,17 @@ from pathlib import Path
 DATA = Path(os.environ.get("MALFRAME_DATA") or "/data")
 DB_PATH = DATA / "malframe.sqlite3"
 
+# 业务单号唯一索引：同一键禁止双开（双席抢跨步核的硬兜底）。
+UNIQUE_INDEXES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_sample_tag ON sample_inbound(sample_tag)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_frame_no ON frame_parse(frame_no)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_job_no ON inflate_job(job_no)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_arc_no ON archive_expand(arc_no)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_chk_no ON checksum_verify(chk_no)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_rpt_no ON fight_report(rpt_no)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_rel_no ON release_sign(rel_no)",
+)
+
 SCHEMA = """
 
 CREATE TABLE IF NOT EXISTS sample_inbound(
@@ -128,6 +139,12 @@ def connect() -> sqlite3.Connection:
 def ensure_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        for stmt in UNIQUE_INDEXES:
+            try:
+                conn.execute(stmt)
+            except sqlite3.IntegrityError:
+                # 历史库已存在同键重复数据时跳过索引，交由闸口对账红灯暴露。
+                pass
         conn.commit()
 
 

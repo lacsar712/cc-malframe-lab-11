@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 from importlib import import_module
 from pathlib import Path
 import os
@@ -12,10 +13,21 @@ from auth import ensure_users, login, user_of
 from db import ensure_db
 from seed import seed_data
 from session_util import COOKIE, current_user, require_login, require_write
+from services.chain_guard import CODE_DUP_KEY, GuardReject
 from services.policy import policy_bundle
 from services import GATE_MOD
 
 FRONTEND = Path(os.environ.get("LAB_FRONTEND") or str(Path(__file__).resolve().parents[1] / "frontend"))
+
+
+def _integrity_payload(exc: sqlite3.Error) -> tuple[dict, int]:
+    msg = str(exc)
+    if isinstance(exc, sqlite3.IntegrityError) and ("UNIQUE" in msg.upper()):
+        return (
+            {"error": "同键双开被唯一索引拒绝：" + msg, "code": CODE_DUP_KEY, "status": "失败"},
+            409,
+        )
+    return ({"error": "数据约束失败：" + msg, "status": "失败"}, 400)
 
 
 def boot() -> None:
@@ -120,6 +132,29 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
         except PermissionError:
             return json_bytes({"error": "未登录"}, 401) + (None, None, None)
         return json_bytes(gate.board()) + (None, None, None)
+    if method == "GET" and path == "/api/gate/guard":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        return json_bytes(gate.guard_state()) + (None, None, None)
+    if method == "GET" and path.startswith("/api/gate/verdict"):
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        return json_bytes(
+            gate.guard_verdict(str(req.query.get("kind") or ""), str(req.query.get("key") or ""))
+        ) + (None, None, None)
+    if method == "POST" and path == "/api/gate/replay":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        payload = body or {}
+        return json_bytes(
+            gate.run_replay(str(payload.get("hex") or ""), str(payload.get("expect") or ""))
+        ) + (None, None, None)
     if method == "POST" and path == "/api/gate/probe":
         try:
             require_login(req)
@@ -155,7 +190,12 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
         elif action == "expand_archive":
             res = codec_core.expand_archive(data)
         elif action == "checksum":
-            res = codec_core.checksum_ok(data, (body or {}).get("expect"))
+            # 坏头先过坏头闸：坏魔数禁止跨步落摘要。
+            res = codec_core.checksum_guarded(data, (body or {}).get("expect"))
+        elif action == "magic_gate":
+            res = codec_core.magic_gate(data)
+        elif action == "replay":
+            res = codec_core.streaming_replay(data, (body or {}).get("expect"))
         elif action == "chain":
             res = codec_core.probe_chain(data, (body or {}).get("expect"))
         else:
@@ -187,6 +227,11 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
             svc = import_module(f"services.{modname}")
             try:
                 item = svc.create_item(body or {}, u["username"])
+            except GuardReject as e:
+                return json_bytes(e.payload(), 409) + (None, None, None)
+            except sqlite3.Error as e:
+                payload, code = _integrity_payload(e)
+                return json_bytes(payload, code) + (None, None, None)
             except ValueError as e:
                 return json_bytes({"error": str(e)}, 400) + (None, None, None)
             return json_bytes({"item": item}) + (None, None, None)
@@ -203,6 +248,11 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
             svc = import_module(f"services.{modname}")
             try:
                 item = svc.update_status(item_id, str((body or {}).get("status") or ""), u["username"])
+            except GuardReject as e:
+                return json_bytes(e.payload(), 409) + (None, None, None)
+            except sqlite3.Error as e:
+                payload, code = _integrity_payload(e)
+                return json_bytes(payload, code) + (None, None, None)
             except ValueError as e:
                 return json_bytes({"error": str(e)}, 400) + (None, None, None)
             return json_bytes({"item": item}) + (None, None, None)
